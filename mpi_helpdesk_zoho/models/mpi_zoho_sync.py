@@ -1208,15 +1208,28 @@ class MpiZohoSync(models.AbstractModel):
                 return
             created = client.create_ticket(self._helpdesk_to_desk_values(connection, ticket))
             desk_id = str(created.get("id"))
-            self.env["mpi.zoho.desk.ticket.map"].create(
-                {
-                    "connection_id": connection.id,
-                    "helpdesk_ticket_id": ticket.id,
-                    "desk_ticket_id": desk_id,
-                    "last_origin": "connector",
-                    "last_payload_hash": payload_hash(created),
-                }
+            existing = self.env["mpi.zoho.desk.ticket.map"].search(
+                [
+                    ("connection_id", "=", connection.id),
+                    ("desk_ticket_id", "=", desk_id),
+                ],
+                limit=1,
             )
+            if existing:
+                return
+            try:
+                with self.env.cr.savepoint():
+                    self.env["mpi.zoho.desk.ticket.map"].create(
+                        {
+                            "connection_id": connection.id,
+                            "helpdesk_ticket_id": ticket.id,
+                            "desk_ticket_id": desk_id,
+                            "last_origin": "connector",
+                            "last_payload_hash": payload_hash(created),
+                        }
+                    )
+            except IntegrityError:
+                return
             return
         mapping = self.env["mpi.zoho.desk.ticket.map"].search(
             [("helpdesk_ticket_id", "=", ticket.id if ticket else 0)], limit=1

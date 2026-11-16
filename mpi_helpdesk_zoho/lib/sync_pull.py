@@ -2,7 +2,7 @@
 
 """Pull pacing and side-content rules for Ticket Sync."""
 
-COMMIT_EVERY = 20
+COMMIT_EVERY = 1
 COMMIT_EVERY_CRON_BACKFILL = 1
 CATCHUP_TICKET_CAP = 300
 PAGE_SIZE = 50
@@ -10,7 +10,7 @@ BACKFILL_THREAD_POST_CAP = 5
 
 
 def commit_batch_size(*, backfill, cron_id):
-    """Cron backfill commits every ticket to avoid Odoo.sh statement timeouts."""
+    """Commit every ticket. A batch holds row locks across the next Desk HTTP calls."""
     if backfill and cron_id:
         return COMMIT_EVERY_CRON_BACKFILL
     return COMMIT_EVERY
