@@ -441,7 +441,7 @@ class MpiZohoSetupWizard(models.TransientModel):
         teams = self.env["helpdesk.team"]
         dept_vals = []
         team_vals = []
-        for line in selected:
+        for index, line in enumerate(selected):
             team = line.team_id
             if line.create_team and not team:
                 team = self.env["helpdesk.team"].create(
@@ -460,12 +460,14 @@ class MpiZohoSetupWizard(models.TransientModel):
                     % (line.desk_department_name or line.desk_department_id)
                 )
             teams |= team
+            start_sync = index == 0
             dept_vals.append(
                 {
                     "connection_id": connection.id,
                     "desk_department_id": line.desk_department_id,
                     "desk_department_name": line.desk_department_name,
                     "team_id": team.id,
+                    "sync_inbound": start_sync,
                 }
             )
             team_vals.append(
@@ -473,12 +475,15 @@ class MpiZohoSetupWizard(models.TransientModel):
                     "connection_id": connection.id,
                     "team_id": team.id,
                     "desk_department_id": line.desk_department_id,
+                    "sync_outbound": start_sync,
                 }
             )
         connection.department_map_ids.unlink()
         connection.team_map_ids.unlink()
         if dept_vals:
-            self.env["mpi.zoho.desk.department.map"].create(dept_vals)
+            self.env["mpi.zoho.desk.department.map"].with_context(
+                mpi_zoho_skip_dept_backfill=True
+            ).create(dept_vals)
         if team_vals:
             self.env["mpi.zoho.desk.team.map"].create(team_vals)
         if teams and not connection.inbound_team_id:

@@ -39,6 +39,7 @@ class TestSyncPullPacing(TransactionCase):
                 "connection_id": connection.id,
                 "desk_department_id": "D1",
                 "desk_department_name": "Support",
+                "sync_inbound": True,
             }
         )
         client = MagicMock()
@@ -98,6 +99,7 @@ class TestSyncPullPacing(TransactionCase):
                 "connection_id": connection.id,
                 "desk_department_id": "D1",
                 "desk_department_name": "Support",
+                "sync_inbound": True,
             }
         )
 

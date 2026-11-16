@@ -75,6 +75,7 @@ class TestConnection(TransactionCase):
                 "connection_id": connection.id,
                 "desk_department_id": "D1",
                 "desk_department_name": "Support",
+                "sync_inbound": True,
             }
         )
         with patch.object(

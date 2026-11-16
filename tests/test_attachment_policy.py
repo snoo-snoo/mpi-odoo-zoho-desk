@@ -11,6 +11,7 @@ ensure_lib_package()
 from mpi_helpdesk_zoho.lib.attachment_policy import (
     DEFAULT_MAX_BYTES,
     DEFAULT_MIME_ALLOW,
+    apply_backfill_defer,
     decide_attachment,
 )
 
@@ -70,6 +71,16 @@ class TestAttachmentPolicy(unittest.TestCase):
             mime_allow=DEFAULT_MIME_ALLOW,
         )
         self.assertEqual(decision, "store")
+
+    def test_backfill_stores_images_and_defers_other_files(self):
+        self.assertEqual(
+            apply_backfill_defer("store", mimetype="image/png", defer_binaries=True),
+            "store",
+        )
+        self.assertEqual(
+            apply_backfill_defer("store", mimetype="application/pdf", defer_binaries=True),
+            "url_only",
+        )
 
     def test_outbound_skipped_when_direction_is_desk_to_odoo(self):
         decision = decide_attachment(

@@ -9,6 +9,7 @@ ensure_lib_package()
 from mpi_helpdesk_zoho.lib.desk_inline_images import (
     _inline_image_url_variants,
     desk_inline_image_download_url,
+    embed_desk_inline_images,
     inline_image_filename,
     is_desk_inline_image_src,
 )
@@ -16,6 +17,9 @@ from mpi_helpdesk_zoho.lib.desk_inline_images import (
 
 class _FakeClient:
     dc = "eu"
+
+    def download(self, url):
+        raise RuntimeError("desk unavailable")
 
 
 class TestDeskInlineImages(unittest.TestCase):
@@ -50,6 +54,20 @@ class TestDeskInlineImages(unittest.TestCase):
         self.assertTrue(is_desk_inline_image_src(src))
         self.assertEqual(inline_image_filename(src), "desk-inline-3.png")
         self.assertFalse(is_desk_inline_image_src("https://example.com/logo.png"))
+
+    def test_failed_download_keeps_the_image_tag(self):
+        html_body = (
+            '<img src="https://desk.zoho.eu/api/v1/tickets/1/threads/2/inlineImages/token">'
+        )
+        result = embed_desk_inline_images(
+            None,
+            _FakeClient(),
+            html_body,
+            res_model="helpdesk.ticket",
+            res_id=1,
+            desk_ticket_id="1",
+        )
+        self.assertIn("inlineImages/token", result)
 
 
 if __name__ == "__main__":

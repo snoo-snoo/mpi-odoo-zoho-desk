@@ -150,11 +150,14 @@ def inline_image_filename(src):
     return "desk-inline.png"
 
 
-def embed_desk_inline_images(env, client, html_body, *, res_model, res_id, desk_ticket_id=None):
+def embed_desk_inline_images(
+    env, client, html_body, *, res_model, res_id, desk_ticket_id=None, max_downloads=None
+):
     """Replace Desk inlineImages src with /web/image/<attachment id>."""
     text = str(html_body or "")
     if not text or not res_id:
         return text or False
+    remaining = [None if max_downloads is None else int(max_downloads)]
 
     def _replace(match):
         prefix, quote, src, suffix = match.groups()
@@ -162,6 +165,8 @@ def embed_desk_inline_images(env, client, html_body, *, res_model, res_id, desk_
         if src.startswith("/web/"):
             return match.group(0)
         if not is_desk_inline_image_src(src):
+            return match.group(0)
+        if remaining[0] is not None and remaining[0] <= 0:
             return match.group(0)
         try:
             content, _url = download_desk_inline_image(
@@ -178,9 +183,11 @@ def embed_desk_inline_images(env, client, html_body, *, res_model, res_id, desk_
                 ),
                 exc,
             )
-            return ""
+            return match.group(0)
         if not content:
-            return ""
+            return match.group(0)
+        if remaining[0] is not None:
+            remaining[0] -= 1
         name = inline_image_filename(src)
         mimetype, _ = mimetypes.guess_type(name)
         attachment = env["ir.attachment"].sudo().create(

@@ -121,8 +121,10 @@ class MpiZohoConnection(models.Model):
     backfill_list_from = fields.Integer(
         default=1,
         copy=False,
-        help="Desk list API offset for the next backfill cron chunk (1-based).",
+        help="Desk list offset of the department currently being backfilled.",
     )
+    image_repair_after_id = fields.Integer(default=0, copy=False)
+    image_repair_complete = fields.Boolean(default=False, copy=False)
     inbound_team_id = fields.Many2one("helpdesk.team", string="Inbound Helpdesk team")
     catchup_interval_minutes = fields.Integer(default=15)
 
@@ -183,11 +185,20 @@ class MpiZohoConnection(models.Model):
 
     def _mapped_team_ids(self):
         self.ensure_one()
-        return set(self.team_map_ids.mapped("team_id").ids)
+        return set(self.team_map_ids.filtered("sync_outbound").mapped("team_id").ids)
 
     def _mapped_department_ids(self):
         self.ensure_one()
-        return set(self.department_map_ids.mapped("desk_department_id"))
+        return set(
+            self.department_map_ids.filtered("sync_inbound").mapped("desk_department_id")
+        )
+
+    def _backfill_department(self):
+        """Next inbound department whose backfill list is not finished."""
+        self.ensure_one()
+        return self.department_map_ids.filtered(
+            lambda row: row.sync_inbound and not row.backfill_done
+        ).sorted("id")[:1]
 
     def _desk_access_token_still_valid(self):
         self.ensure_one()
@@ -442,9 +453,20 @@ class MpiZohoConnection(models.Model):
 
     @api.model
     def _cron_catch_up(self):
+        connections = self.search([("active", "=", True), ("state", "=", "verified")])
+        sync = self.env["mpi.zoho.desk.sync"]
+        for connection in connections:
+            if connection._desk_api_backoff_active():
+                continue
+            try:
+                sync._repair_desk_images(connection, download_budget=3, ticket_budget=2)
+            except Exception:
+                _logger.exception(
+                    "Desk image repair failed for Connection %s", connection.id
+                )
         if self._cron_process_pending_backfill():
             return
-        self.search([("active", "=", True), ("state", "=", "verified")]).action_catch_up()
+        connections.action_catch_up()
 
     @api.model
     def _pending_backfill_connection_ids(self):
@@ -555,7 +577,11 @@ class MpiZohoConnection(models.Model):
         self.env.cr.precommit.data.pop("mpi_zoho_connection_by_company", None)
         return result
 
-    def _schedule_backfill_once(self):
+    def _schedule_backfill_once(self, reset_departments=True):
+        if reset_departments:
+            self.department_map_ids.filtered("sync_inbound").with_context(
+                mpi_zoho_skip_dept_backfill=True
+            ).write({"backfill_from": 1, "backfill_done": False})
         self.write({"backfill_list_from": 1})
         self._enqueue_pending_backfill(self.ids)
         self._schedule_catchup_once()

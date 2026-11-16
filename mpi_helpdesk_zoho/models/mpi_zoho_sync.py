@@ -8,7 +8,7 @@ from markupsafe import Markup
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 from odoo.tools import html_sanitize
-from ..lib.attachment_policy import decide_attachment
+from ..lib.attachment_policy import apply_backfill_defer, decide_attachment
 from ..lib.desk_attachments import (
     desk_attachment_download_url,
     desk_attachment_id,
@@ -19,7 +19,7 @@ from ..lib.desk_attachments import (
 from ..lib.comment_visibility import desk_thread_to_odoo, odoo_message_to_desk
 from ..lib.desk_client import DeskClientError
 from ..lib.desk_contact import desk_contact_identity, partner_display_name
-from ..lib.desk_inline_images import embed_desk_inline_images
+from ..lib.desk_inline_images import embed_desk_inline_images, is_desk_inline_image_src
 from ..lib.desk_threads import (
     desk_description_looks_corrupted,
     is_truncated_desk_summary,
@@ -168,13 +168,20 @@ class MpiZohoSync(models.AbstractModel):
         cutoff = None
         if backfill and connection.backfill_mode == "lookback":
             cutoff = fields.Datetime.now() - timedelta(days=connection.backfill_lookback_days or 90)
-        department_ids = sorted(connection._mapped_department_ids())
+        active_dept = connection._backfill_department() if backfill else connection.env["mpi.zoho.desk.department.map"]
+        if backfill:
+            if not active_dept:
+                return True
+            department_ids = [active_dept.desk_department_id]
+            start = max(int(active_dept.backfill_from or 1), 1)
+        else:
+            department_ids = sorted(connection._mapped_department_ids())
+            start = 1
         if not department_ids:
             connection._notify_pull_skipped_no_department_map()
             return True
         partner_cache = {}
         desk_map_cache = {}
-        start = max(int(connection.backfill_list_from or 1), 1) if backfill else 1
         page_size = PAGE_SIZE
         batch = 0
         commit_every = commit_batch_size(
@@ -256,10 +263,16 @@ class MpiZohoSync(models.AbstractModel):
         if batch and not stopped_early:
             if not self._cron_keep_going(batch):
                 stopped_early = True
-        if backfill:
-            connection.sudo().write(
-                {"backfill_list_from": start if stopped_early else 1}
+        if backfill and active_dept:
+            if stopped_early:
+                active_dept.sudo().write({"backfill_from": start})
+                connection.sudo().write({"backfill_list_from": start})
+                return False
+            active_dept.sudo().with_context(mpi_zoho_skip_dept_backfill=True).write(
+                {"backfill_done": True, "backfill_from": 1}
             )
+            connection.sudo().write({"backfill_list_from": 1})
+            return not connection._backfill_department()
         return not stopped_early
 
     @staticmethod
@@ -345,8 +358,10 @@ class MpiZohoSync(models.AbstractModel):
             ticket,
             description_html,
             desk_ticket_id=desk_id,
-            embed_inline_images=not backfill,
+            embed_inline_images=True,
         )
+        if mapping and is_desk_inline_image_src(description or ""):
+            mapping.desk_images_pending = True
         if apply_ticket_fields:
             values = self._desk_to_helpdesk_values(
                 connection, detail, description_text=description
@@ -454,6 +469,7 @@ class MpiZohoSync(models.AbstractModel):
                 res_model="helpdesk.ticket",
                 res_id=ticket.id,
                 desk_ticket_id=desk_ticket_id,
+                max_downloads=4,
             )
             or trimmed
         )
@@ -671,6 +687,7 @@ class MpiZohoSync(models.AbstractModel):
                     res_model="mail.message",
                     res_id=mail_message.id,
                     desk_ticket_id=desk_id or mapping.desk_ticket_id,
+                    max_downloads=4,
                 )
                 if embedded:
                     safe = embedded
@@ -766,7 +783,7 @@ class MpiZohoSync(models.AbstractModel):
                 date=fields.Datetime.to_string(self._parse_desk_dt(raw_time)),
             )
             raw_content = str(thread.get("content") or "")
-            if not defer_binaries and "/inlineImages/" in raw_content:
+            if "/inlineImages/" in raw_content:
                 message.with_context(**_IMPORT_MESSAGE_CONTEXT).write(
                     {
                         "body": self._desk_chatter_body_from_thread(
@@ -778,6 +795,8 @@ class MpiZohoSync(models.AbstractModel):
                         )
                     }
                 )
+                if is_desk_inline_image_src(message.body):
+                    mapping.desk_images_pending = True
             if comment_map:
                 comment_map.write({"mail_message_id": message.id})
             else:
@@ -909,8 +928,9 @@ class MpiZohoSync(models.AbstractModel):
             max_bytes=connection.attachment_max_bytes or 0,
             mime_allow=connection._mime_allow_set(),
         )
-        if defer_binaries and decision == "store":
-            decision = "url_only"
+        decision = apply_backfill_defer(
+            decision, mimetype=mimetype, defer_binaries=defer_binaries
+        )
         if decision == "reject" and url:
             decision = "url_only"
         if decision in ("skip", "reject"):
@@ -1020,6 +1040,141 @@ class MpiZohoSync(models.AbstractModel):
                 existing = set(message.attachment_ids.ids)
                 if attachment.id not in existing:
                     message.write({"attachment_ids": [(4, attachment.id)]})
+
+    @api.private
+    def _repair_desk_images(self, connection, *, download_budget=3, ticket_budget=2):
+        """Store Desk image files that were left as remote URLs."""
+        TicketMap = self.env["mpi.zoho.desk.ticket.map"]
+        pending = TicketMap.search(
+            [
+                ("connection_id", "=", connection.id),
+                ("desk_images_pending", "=", True),
+                ("helpdesk_ticket_id", "!=", False),
+            ],
+            limit=ticket_budget,
+            order="id",
+        )
+        walk = TicketMap.browse()
+        if not connection.image_repair_complete:
+            walk = TicketMap.search(
+                [
+                    ("connection_id", "=", connection.id),
+                    ("id", ">", connection.image_repair_after_id or 0),
+                    ("helpdesk_ticket_id", "!=", False),
+                ],
+                limit=ticket_budget,
+                order="id",
+            )
+        maps = pending | walk
+        if not maps:
+            if not connection.image_repair_complete:
+                connection.image_repair_complete = True
+            return
+        client = connection._make_client()
+        budget = download_budget
+        for mapping in maps:
+            if budget <= 0:
+                break
+            budget = self._repair_ticket_images(client, mapping, budget)
+        if walk and budget >= 0:
+            connection.image_repair_after_id = max(walk.ids)
+            if len(walk) < ticket_budget:
+                connection.image_repair_complete = True
+
+    def _repair_ticket_images(self, client, mapping, budget):
+        ticket = mapping.helpdesk_ticket_id
+        if ticket and is_desk_inline_image_src(ticket.description or "") and budget > 0:
+            updated = embed_desk_inline_images(
+                self.env,
+                client,
+                ticket.description,
+                res_model="helpdesk.ticket",
+                res_id=ticket.id,
+                desk_ticket_id=mapping.desk_ticket_id,
+                max_downloads=budget,
+            )
+            if updated and updated != ticket.description:
+                ticket.with_context(**_IMPORT_MESSAGE_CONTEXT).write({"description": updated})
+            budget = max(budget - 4, 0) if is_desk_inline_image_src(updated or "") else budget
+        if budget > 0:
+            messages = self.env["mail.message"].search(
+                [
+                    ("model", "=", "helpdesk.ticket"),
+                    ("res_id", "=", ticket.id),
+                    ("body", "ilike", "inlineImages"),
+                ],
+                limit=10,
+            )
+            for message in messages:
+                if budget <= 0:
+                    break
+                updated = embed_desk_inline_images(
+                    self.env,
+                    client,
+                    message.body,
+                    res_model="mail.message",
+                    res_id=message.id,
+                    desk_ticket_id=mapping.desk_ticket_id,
+                    max_downloads=budget,
+                )
+                if updated and str(updated) != str(message.body):
+                    message.with_context(**_IMPORT_MESSAGE_CONTEXT).write({"body": updated})
+                if is_desk_inline_image_src(updated or message.body):
+                    budget = 0
+                else:
+                    budget = max(budget - 1, 0)
+        attachments = self.env["mpi.zoho.desk.attachment.map"].search(
+            [("ticket_map_id", "=", mapping.id), ("stored_as", "=", "url_only")]
+        )
+        for attachment_map in attachments:
+            if budget <= 0:
+                break
+            attachment = attachment_map.attachment_id
+            mimetype = (attachment.mimetype or "") if attachment else ""
+            name = (attachment.name or "") if attachment else ""
+            if not mimetype.startswith("image/") and not name.lower().endswith(
+                (".png", ".jpg", ".jpeg", ".gif", ".webp")
+            ):
+                continue
+            content = b""
+            if attachment_map.desk_url:
+                try:
+                    content = client.download(attachment_map.desk_url) or b""
+                except DeskClientError:
+                    _logger.info(
+                        "Could not download Desk image %s", attachment_map.desk_attachment_id
+                    )
+                    continue
+            if not content or not attachment:
+                continue
+            attachment.with_context(**_IMPORT_MESSAGE_CONTEXT).write(
+                {"type": "binary", "raw": content, "url": False}
+            )
+            attachment_map.stored_as = "store"
+            budget -= 1
+        still_inline = is_desk_inline_image_src(ticket.description or "") or bool(
+            self.env["mail.message"].search_count(
+                [
+                    ("model", "=", "helpdesk.ticket"),
+                    ("res_id", "=", ticket.id),
+                    ("body", "ilike", "inlineImages"),
+                ]
+            )
+        )
+        image_urls_left = False
+        for attachment_map in self.env["mpi.zoho.desk.attachment.map"].search(
+            [("ticket_map_id", "=", mapping.id), ("stored_as", "=", "url_only")]
+        ):
+            attachment = attachment_map.attachment_id
+            mimetype = (attachment.mimetype or "") if attachment else ""
+            name = ((attachment.name or "") if attachment else "").lower()
+            if mimetype.startswith("image/") or name.endswith(
+                (".png", ".jpg", ".jpeg", ".gif", ".webp")
+            ):
+                image_urls_left = True
+                break
+        mapping.desk_images_pending = still_inline or image_urls_left
+        return budget
 
     @api.private
     def _flush_outbox(self, connection):

@@ -20,6 +20,11 @@ class MpiZohoTicketMap(models.Model):
         [("desk", "Desk"), ("odoo", "Odoo"), ("connector", "Connector")]
     )
     source_removed = fields.Boolean()
+    desk_images_pending = fields.Boolean(
+        default=False,
+        index=True,
+        help="Description or chatter still points at a Desk inline image.",
+    )
     desk_threads_synced = fields.Boolean(
         default=False,
         index=True,

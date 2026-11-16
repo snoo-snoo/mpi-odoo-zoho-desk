@@ -57,3 +57,10 @@ def decide_attachment(
     if size_bytes > max_bytes:
         return "url_only"
     return "store"
+
+
+def apply_backfill_defer(decision, *, mimetype, defer_binaries):
+    """Backfill keeps non-image files as name+URL. Images are stored so they display."""
+    if decision == "store" and defer_binaries and not str(mimetype or "").startswith("image/"):
+        return "url_only"
+    return decision
