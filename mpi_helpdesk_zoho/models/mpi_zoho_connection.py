@@ -257,7 +257,7 @@ class MpiZohoConnection(models.Model):
 
     def _token_client(self, transport=None):
         self.ensure_one()
-        return DeskClient(
+        client = DeskClient(
             org_id=(self.desk_org_id or "").strip(),
             dc=self.desk_dc,
             accounts_dc=self.accounts_dc or self.desk_dc,
@@ -267,6 +267,8 @@ class MpiZohoConnection(models.Model):
             transport=transport or RequestsTransport(),
             ignore_source_id=self.ignore_source_id,
         )
+        client.attachment_max_bytes = self.attachment_max_bytes or 0
+        return client
 
     def _ensure_refresh_token(self, transport=None):
         self.ensure_one()
@@ -389,17 +391,45 @@ class MpiZohoConnection(models.Model):
             "target": "new",
         }
 
+    def _webhook_register_values(self):
+        self.ensure_one()
+        return {
+            "name": "mpi_helpdesk_zoho %s" % self.name,
+            "url": self.webhook_url,
+            "department_ids": list(self._mapped_department_ids()),
+            "ignore_source_id": self.ignore_source_id,
+        }
+
+    def _webhook_failure_notice(self, message):
+        return {
+            "type": "ir.actions.client",
+            "tag": "display_notification",
+            "params": {
+                "title": _("Zoho Desk webhook"),
+                "message": message,
+                "type": "warning",
+                "sticky": True,
+            },
+        }
+
     def action_register_webhook(self):
         self.ensure_one()
         client = self._make_client()
-        department_ids = list(self._mapped_department_ids())
-        try:
-            created = client.create_webhook(
-                name="mpi_helpdesk_zoho %s" % self.name,
-                url=self.webhook_url,
-                department_ids=department_ids,
-                ignore_source_id=self.ignore_source_id,
+        values = self._webhook_register_values()
+        if self.webhook_id:
+            try:
+                client.update_webhook(self.webhook_id, **values)
+            except DeskClientError as exc:
+                self.write({"last_error": str(exc)})
+                return self._webhook_failure_notice(
+                    _("Desk could not update the webhook: %s") % exc
+                )
+            self.write(
+                {"webhook_id": self.webhook_id, "state": "verified", "last_error": False}
             )
+            return True
+        try:
+            created = client.create_webhook(**values)
         except DeskClientError as exc:
             self.write({"state": "error", "last_error": str(exc)})
             raise UserError(
@@ -411,6 +441,33 @@ class MpiZohoConnection(models.Model):
         webhook_id = created.get("id") or created.get("webhookId")
         self.write({"webhook_id": webhook_id, "state": "verified", "last_error": False})
         return True
+
+    def action_unregister_webhook(self):
+        """Delete the Desk webhook and clear the local id even if Desk refuses."""
+        notice = False
+        for connection in self:
+            webhook_id = connection.webhook_id
+            if not webhook_id:
+                continue
+            error = False
+            try:
+                client = connection._make_client()
+                client.delete_webhook(webhook_id)
+            except (DeskClientError, UserError) as exc:
+                error = str(exc)
+                _logger.warning(
+                    "Desk webhook %s for Connection %s could not be deleted: %s",
+                    webhook_id,
+                    connection.id,
+                    exc,
+                )
+            connection.write({"webhook_id": False, "last_error": error or False})
+            if error:
+                notice = connection._webhook_failure_notice(
+                    _("Desk could not delete the webhook. The local id was cleared: %s")
+                    % error
+                )
+        return notice or True
 
     def action_backfill(self):
         for connection in self:
@@ -573,6 +630,7 @@ class MpiZohoConnection(models.Model):
         return result
 
     def unlink(self):
+        self.filtered("webhook_id").action_unregister_webhook()
         result = super().unlink()
         self.env.cr.precommit.data.pop("mpi_zoho_connection_by_company", None)
         return result

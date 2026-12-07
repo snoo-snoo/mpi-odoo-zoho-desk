@@ -12,6 +12,8 @@ SELF_CLIENT_SCOPES = (
     "Desk.fields.READ",
     "Desk.settings.READ",
     "Desk.webhooks.CREATE",
+    "Desk.webhooks.UPDATE",
+    "Desk.webhooks.DELETE",
 )
 
 SELF_CLIENT_SCOPE_CSV = ",".join(SELF_CLIENT_SCOPES)

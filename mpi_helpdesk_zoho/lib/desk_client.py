@@ -33,6 +33,7 @@ class DeskClient:
         self.refresh_token = refresh_token
         self.transport = transport
         self.ignore_source_id = ignore_source_id
+        self.attachment_max_bytes = None
         self._access_token = None
 
     def _headers(self, token):
@@ -43,7 +44,18 @@ class DeskClient:
             headers["orgId"] = str(self.org_id).strip()
         return headers
 
-    def _request(self, method, url, *, headers=None, json_body=None, params=None, data=None, files=None):
+    def _request(
+        self,
+        method,
+        url,
+        *,
+        headers=None,
+        json_body=None,
+        params=None,
+        data=None,
+        files=None,
+        max_bytes=None,
+    ):
         return self.transport.request(
             method,
             url,
@@ -52,6 +64,7 @@ class DeskClient:
             params=params,
             data=data,
             files=files,
+            max_bytes=max_bytes,
         )
 
     def _token_payload(self, response):
@@ -311,12 +324,13 @@ class DeskClient:
             files={"file": (filename, content, mimetype)},
         )
 
-    def download(self, url):
+    def download(self, url, *, max_bytes=None):
+        limit = self.attachment_max_bytes if max_bytes is None else max_bytes
         token = self._access_token or self.refresh_access_token()
-        response = self._request("GET", url, headers=self._headers(token))
+        response = self._request("GET", url, headers=self._headers(token), max_bytes=limit)
         if response.get("status_code") == 401:
             token = self.refresh_access_token()
-            response = self._request("GET", url, headers=self._headers(token))
+            response = self._request("GET", url, headers=self._headers(token), max_bytes=limit)
         if response.get("status_code", 200) >= 400:
             raise DeskClientError(
                 "Download failed (HTTP %s)" % response.get("status_code"),
@@ -325,17 +339,48 @@ class DeskClient:
             )
         return response.get("content") or b""
 
-    def create_webhook(self, *, name, url, department_ids, ignore_source_id):
-        subscriptions = {
-            "Ticket_Add": {"departmentIds": list(department_ids)} if department_ids else None,
-            "Ticket_Update": {"departmentIds": list(department_ids)} if department_ids else None,
-            "Ticket_Thread_Add": {"departmentIds": list(department_ids)} if department_ids else None,
-            "Ticket_Comment_Add": {"departmentIds": list(department_ids)} if department_ids else None,
-        }
-        payload = {
+    def _webhook_body(self, *, name, url, department_ids, ignore_source_id):
+        def department_filter():
+            if not department_ids:
+                return None
+            return {"departmentIds": list(department_ids)}
+
+        return {
             "name": name,
             "url": url,
-            "subscriptions": subscriptions,
+            "subscriptions": {
+                "Ticket_Add": department_filter(),
+                "Ticket_Update": department_filter(),
+                "Ticket_Thread_Add": department_filter(),
+                "Ticket_Comment_Add": department_filter(),
+            },
             "ignoreSourceId": ignore_source_id,
         }
-        return self._authed("POST", "/webhooks", json_body=payload)
+
+    def create_webhook(self, *, name, url, department_ids, ignore_source_id):
+        return self._authed(
+            "POST",
+            "/webhooks",
+            json_body=self._webhook_body(
+                name=name,
+                url=url,
+                department_ids=department_ids,
+                ignore_source_id=ignore_source_id,
+            ),
+        )
+
+    def update_webhook(self, webhook_id, *, name, url, department_ids, ignore_source_id):
+        """PATCH the existing Desk webhook so the same id keeps receiving events."""
+        return self._authed(
+            "PATCH",
+            "/webhooks/%s" % webhook_id,
+            json_body=self._webhook_body(
+                name=name,
+                url=url,
+                department_ids=department_ids,
+                ignore_source_id=ignore_source_id,
+            ),
+        )
+
+    def delete_webhook(self, webhook_id):
+        return self._authed("DELETE", "/webhooks/%s" % webhook_id)

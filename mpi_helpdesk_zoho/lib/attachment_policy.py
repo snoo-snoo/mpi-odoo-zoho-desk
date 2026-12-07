@@ -48,13 +48,21 @@ def decide_attachment(
     max_bytes=DEFAULT_MAX_BYTES,
     mime_allow=DEFAULT_MIME_ALLOW,
 ):
-    """Return store | url_only | reject | skip."""
+    """Return store | url_only | reject | skip.
+
+    ``store`` requires a known size that is within ``max_bytes``. A missing or
+    zero size means the body has not been checked yet, so the file stays a URL.
+    """
     allowed_travel = _DIRECTION_ALLOWS.get(direction, frozenset())
     if travel not in allowed_travel:
         return "skip"
     if mimetype not in mime_allow:
         return "reject"
-    if size_bytes > max_bytes:
+    try:
+        known_size = int(size_bytes)
+    except (TypeError, ValueError):
+        known_size = 0
+    if known_size <= 0 or known_size > max_bytes:
         return "url_only"
     return "store"
 

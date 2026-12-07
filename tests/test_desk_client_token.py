@@ -90,6 +90,14 @@ class TestDeskClientToken(unittest.TestCase):
             client.list_tickets(**{"from": 1, "limit": 1})
         self.assertIn("OAUTH_ORG_MISMATCH", str(ctx.exception))
 
+    def test_download_sends_attachment_max_bytes_before_the_body(self):
+        transport = FakeTransport([{"status_code": 200, "content": b"png"}])
+        client = _client(transport, refresh_token="1000.refresh")
+        client._access_token = "acc"
+        client.attachment_max_bytes = 1024
+        self.assertEqual(client.download("https://desk.example/file"), b"png")
+        self.assertEqual(transport.calls[-1]["max_bytes"], 1024)
+
 
 if __name__ == "__main__":
     unittest.main()

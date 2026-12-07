@@ -25,6 +25,8 @@
                     <button name="action_configure_sync" type="object" string="Configure Ticket Sync"
                             invisible="state != 'verified'"/>
                     <button name="action_register_webhook" type="object" string="Register webhook"/>
+                    <button name="action_unregister_webhook" type="object" string="Unregister webhook"
+                            invisible="not webhook_id"/>
                     <button name="action_backfill" type="object" string="Backfill"/>
                     <button name="action_catch_up" type="object" string="Catch up now"/>
                     <field name="state" widget="statusbar"/>

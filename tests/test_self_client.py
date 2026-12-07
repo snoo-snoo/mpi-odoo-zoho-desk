@@ -30,6 +30,8 @@ class TestSelfClientScopes(unittest.TestCase):
             "Desk.fields.READ",
             "Desk.settings.READ",
             "Desk.webhooks.CREATE",
+            "Desk.webhooks.UPDATE",
+            "Desk.webhooks.DELETE",
         ):
             self.assertIn(scope, SELF_CLIENT_SCOPES)
 

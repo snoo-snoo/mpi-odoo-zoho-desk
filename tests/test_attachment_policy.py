@@ -28,6 +28,18 @@ class TestAttachmentPolicy(unittest.TestCase):
         )
         self.assertEqual(decision, "store")
 
+    def test_missing_or_zero_size_is_url_only(self):
+        for size in (0, None):
+            decision = decide_attachment(
+                size_bytes=size,
+                mimetype="image/png",
+                travel="desk_to_odoo",
+                direction="both",
+                max_bytes=DEFAULT_MAX_BYTES,
+                mime_allow=DEFAULT_MIME_ALLOW,
+            )
+            self.assertEqual(decision, "url_only")
+
     def test_over_cap_keeps_name_and_url_only(self):
         decision = decide_attachment(
             size_bytes=11 * 1024 * 1024,
