@@ -7,4 +7,5 @@ from . import mpi_zoho_outbox
 from . import mpi_zoho_sync
 from . import helpdesk_ticket
 from . import ir_attachment
+from . import ir_ui_view
 from . import res_config_settings

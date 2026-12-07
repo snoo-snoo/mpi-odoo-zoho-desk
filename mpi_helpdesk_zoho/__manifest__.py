@@ -1,7 +1,7 @@
 # Part of mpi_helpdesk_zoho. See LICENSE file for full copyright and licensing details.
 {
     "name": "MPI Helpdesk Zoho Desk Connector",
-    "version": "19.0.1.3.26",
+    "version": "19.0.1.3.27",
     "author": "Michael Plöckinger, MPI GmbH",
     "website": "https://mpi-erp.at",
     "license": "OPL-1",
@@ -23,6 +23,7 @@ Keeps Helpdesk Tickets aligned with Zoho Desk. One Connection per company.
     - Images are stored during import; other files stay name+URL until later
     - Turn inbound sync on per Desk department to roll out one Helpdesk team at a time
     - Register webhook updates the existing Desk subscription; Unregister removes it
+    - Invoice and return fields on the ticket form stay inside accounting and inventory groups
     - Enterprise Helpdesk required
     """,
     "depends": ["helpdesk", "mail"],

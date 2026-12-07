@@ -23,4 +23,6 @@
             </xpath>
         </field>
     </record>
+
+    <function model="ir.ui.view" name="_mpi_zoho_restrict_ticket_cross_app_fields"/>
 </odoo>
